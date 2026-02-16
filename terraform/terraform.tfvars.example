@@ -1,0 +1,14 @@
+# Copy this file to terraform.tfvars and update values
+
+aws_region   = "us-east-1"
+project_name = "mern-amazona"
+cluster_name = "mern-amazona-eks"
+environment  = "production"
+vpc_cidr     = "10.0.0.0/16"
+
+tags = {
+  Project     = "mern-amazona"
+  Environment = "production"
+  ManagedBy   = "terraform"
+  Owner       = "your-name"
+}

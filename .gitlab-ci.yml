@@ -1,0 +1,264 @@
+stages:
+  - build
+  - security
+  - push
+  - deploy
+
+variables:
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: "/certs"
+  IMAGE_TAG: $CI_COMMIT_SHORT_SHA
+  TRIVY_VERSION: "0.48.0"
+
+.aws_config: &aws_config
+  before_script:
+    - apk add --no-cache curl python3 py3-pip
+    - pip3 install --upgrade awscli
+    - aws configure set aws_access_key_id $AWS_ACCESS_KEY_ID
+    - aws configure set aws_secret_access_key $AWS_SECRET_ACCESS_KEY
+    - aws configure set region $AWS_REGION
+
+# BUILD BACKEND
+build_backend:
+  stage: build
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  script:
+    - echo "Building Backend Docker image..."
+    - cd backend
+    - docker build -t mern-amazona-backend:$IMAGE_TAG .
+    - docker save mern-amazona-backend:$IMAGE_TAG -o backend-image.tar
+  artifacts:
+    paths:
+      - backend/backend-image.tar
+    expire_in: 1 hour
+  only:
+    - main
+    - develop
+  tags:
+    - docker
+
+# BUILD FRONTEND
+build_frontend:
+  stage: build
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  script:
+    - echo "Building Frontend Docker image..."
+    - cd frontend
+    - docker build -t mern-amazona-frontend:$IMAGE_TAG .
+    - docker save mern-amazona-frontend:$IMAGE_TAG -o frontend-image.tar
+  artifacts:
+    paths:
+      - frontend/frontend-image.tar
+    expire_in: 1 hour
+  only:
+    - main
+    - develop
+  tags:
+    - docker
+
+# SECURITY SCAN BACKEND
+trivy_scan_backend:
+  stage: security
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  script:
+    - echo "Loading Backend Docker image..."
+    - docker load -i backend/backend-image.tar
+    - echo "Installing Trivy..."
+    - apk add --no-cache curl
+    - curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v${TRIVY_VERSION}
+    - echo "Scanning backend image for vulnerabilities..."
+    - trivy image --exit-code 0 --severity LOW,MEDIUM --no-progress mern-amazona-backend:$IMAGE_TAG
+    - trivy image --exit-code 0 --severity HIGH --no-progress mern-amazona-backend:$IMAGE_TAG
+    - trivy image --exit-code 1 --severity CRITICAL --no-progress mern-amazona-backend:$IMAGE_TAG
+    - echo "Generating vulnerability report..."
+    - trivy image --format json --output trivy-backend-report.json mern-amazona-backend:$IMAGE_TAG
+  artifacts:
+    paths:
+      - trivy-backend-report.json
+    reports:
+      container_scanning: trivy-backend-report.json
+    expire_in: 30 days
+  dependencies:
+    - build_backend
+  only:
+    - main
+    - develop
+  tags:
+    - docker
+  allow_failure: false
+
+# SECURITY SCAN FRONTEND
+trivy_scan_frontend:
+  stage: security
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  script:
+    - echo "Loading Frontend Docker image..."
+    - docker load -i frontend/frontend-image.tar
+    - echo "Installing Trivy..."
+    - apk add --no-cache curl
+    - curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v${TRIVY_VERSION}
+    - echo "Scanning frontend image for vulnerabilities..."
+    - trivy image --exit-code 0 --severity LOW,MEDIUM --no-progress mern-amazona-frontend:$IMAGE_TAG
+    - trivy image --exit-code 0 --severity HIGH --no-progress mern-amazona-frontend:$IMAGE_TAG
+    - trivy image --exit-code 1 --severity CRITICAL --no-progress mern-amazona-frontend:$IMAGE_TAG
+    - echo "Generating vulnerability report..."
+    - trivy image --format json --output trivy-frontend-report.json mern-amazona-frontend:$IMAGE_TAG
+  artifacts:
+    paths:
+      - trivy-frontend-report.json
+    reports:
+      container_scanning: trivy-frontend-report.json
+    expire_in: 30 days
+  dependencies:
+    - build_frontend
+  only:
+    - main
+    - develop
+  tags:
+    - docker
+  allow_failure: false
+
+# PUSH BACKEND TO ECR
+push_backend_to_ecr:
+  stage: push
+  image: docker:24-alpine
+  services:
+    - docker:24-dind
+  <<: *aws_config
+  script:
+    - echo "Loading Backend Docker image..."
+    - docker load -i backend/backend-image.tar
+    - echo "Logging into ECR..."
+    - aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY
+    - echo "Tagging backend image..."
+    - docker tag mern-amazona-backend:$IMAGE_TAG $ECR_REGISTRY/mern-amazona-backend:$IMAGE_TAG
+    - docker tag mern-amazona-backend:$IMAGE_TAG $ECR_REGISTRY/mern-amazona-backend:latest
+    - echo "Pushing backend image to ECR..."
+    - docker push $ECR_REGISTRY/mern-amazona-backend:$IMAGE_TAG
+    - docker push $ECR_REGISTRY/mern-amazona-backend:latest
+    - echo "Backend image pushed successfully!"
+  dependencies:
+    - build_backend
+    - trivy_scan_backend
+  only:
+    - main
+  tags:
+    - docker
+
+# PUSH FRONTEND TO ECR
+push_frontend_to_ecr:
+  stage: push
+  image: docker:24-alpine
+  services:
+    - docker:24-dind
+  <<: *aws_config
+  script:
+    - echo "Loading Frontend Docker image..."
+    - docker load -i frontend/frontend-image.tar
+    - echo "Logging into ECR..."
+    - aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY
+    - echo "Tagging frontend image..."
+    - docker tag mern-amazona-frontend:$IMAGE_TAG $ECR_REGISTRY/mern-amazona-frontend:$IMAGE_TAG
+    - docker tag mern-amazona-frontend:$IMAGE_TAG $ECR_REGISTRY/mern-amazona-frontend:latest
+    - echo "Pushing frontend image to ECR..."
+    - docker push $ECR_REGISTRY/mern-amazona-frontend:$IMAGE_TAG
+    - docker push $ECR_REGISTRY/mern-amazona-frontend:latest
+    - echo "Frontend image pushed successfully!"
+  dependencies:
+    - build_frontend
+    - trivy_scan_frontend
+  only:
+    - main
+  tags:
+    - docker
+
+# DEPLOY TO EKS
+deploy_to_eks:
+  stage: deploy
+  image: alpine:3.18
+  <<: *aws_config
+  script:
+    - echo "Installing kubectl..."
+    - curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+    - chmod +x kubectl
+    - mv kubectl /usr/local/bin/
+    - echo "Configuring kubectl for EKS..."
+    - aws eks update-kubeconfig --region $AWS_REGION --name $EKS_CLUSTER_NAME
+    - echo "Creating namespace if not exists..."
+    - kubectl apply -f k8s/namespace.yaml
+    - echo "Creating secrets..."
+    - |
+      cat k8s/secret.yaml | \
+      sed "s|\${MONGODB_URI}|$MONGODB_URI|g" | \
+      sed "s|\${JWT_SECRET}|$JWT_SECRET|g" | \
+      sed "s|\${PAYPAL_CLIENT_ID}|$PAYPAL_CLIENT_ID|g" | \
+      sed "s|\${GOOGLE_API_KEY}|$GOOGLE_API_KEY|g" | \
+      sed "s|\${CLOUDINARY_CLOUD_NAME}|$CLOUDINARY_CLOUD_NAME|g" | \
+      sed "s|\${CLOUDINARY_API_KEY}|$CLOUDINARY_API_KEY|g" | \
+      sed "s|\${CLOUDINARY_API_SECRET}|$CLOUDINARY_API_SECRET|g" | \
+      sed "s|\${MAILGUN_API_KEY}|$MAILGUN_API_KEY|g" | \
+      sed "s|\${MAILGUN_DOMAIN}|$MAILGUN_DOMAIN|g" | \
+      kubectl apply -f -
+    - echo "Deploying backend..."
+    - |
+      cat k8s/backend-deployment.yaml | \
+      sed "s|\${ECR_REGISTRY}|$ECR_REGISTRY|g" | \
+      sed "s|\${IMAGE_TAG}|$IMAGE_TAG|g" | \
+      kubectl apply -f -
+    - echo "Deploying frontend..."
+    - |
+      cat k8s/frontend-deployment.yaml | \
+      sed "s|\${ECR_REGISTRY}|$ECR_REGISTRY|g" | \
+      sed "s|\${IMAGE_TAG}|$IMAGE_TAG|g" | \
+      kubectl apply -f -
+    - kubectl apply -f k8s/network-policy.yaml
+    - kubectl apply -f k8s/resource-quota.yaml
+    - echo "Waiting for backend deployment to complete..."
+    - kubectl rollout status deployment/backend -n mern-amazona --timeout=5m
+    - echo "Waiting for frontend deployment to complete..."
+    - kubectl rollout status deployment/frontend -n mern-amazona --timeout=5m
+    - echo "Deployment completed successfully!"
+    - echo "Getting service URLs..."
+    - kubectl get svc -n mern-amazona
+  dependencies:
+    - push_backend_to_ecr
+    - push_frontend_to_ecr
+  only:
+    - main
+  tags:
+    - docker
+  environment:
+    name: production
+    url: http://$KUBE_INGRESS_BASE_DOMAIN
+
+# ROLLBACK
+rollback:
+  stage: deploy
+  image: alpine:3.18
+  <<: *aws_config
+  script:
+    - echo "Installing kubectl..."
+    - curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+    - chmod +x kubectl
+    - mv kubectl /usr/local/bin/
+    - aws eks update-kubeconfig --region $AWS_REGION --name $EKS_CLUSTER_NAME
+    - echo "Rolling back backend deployment..."
+    - kubectl rollout undo deployment/backend -n mern-amazona
+    - echo "Rolling back frontend deployment..."
+    - kubectl rollout undo deployment/frontend -n mern-amazona
+    - kubectl rollout status deployment/backend -n mern-amazona --timeout=5m
+    - kubectl rollout status deployment/frontend -n mern-amazona --timeout=5m
+    - echo "Rollback completed!"
+  when: manual
+  only:
+    - main
+  tags:
+    - docker

@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mern-amazona
+  labels:
+    name: mern-amazona
+    environment: production

@@ -1,0 +1,14 @@
+node_modules
+npm-debug.log
+.git
+.gitignore
+README.md
+.env
+.env.example
+.DS_Store
+*.md
+frontend/node_modules
+backend/node_modules
+.gitlab-ci.yml
+terraform
+k8s

@@ -1,18 +1,28 @@
-# Use official Node.js 18 image
-FROM node:18
+# Production-optimized backend Dockerfile
+FROM node:18-alpine AS dependencies
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --only=production && npm cache clean --force
 
-# Set working directory
+FROM node:18-alpine AS production
 WORKDIR /app
 
-# Copy package files and install dependencies
-COPY package*.json ./
-RUN npm install
+# Create non-root user
+RUN addgroup -g 1001 -S nodejs && adduser -S nodejs -u 1001
 
-# Copy backend source code
-COPY . .
+# Copy dependencies and source
+COPY --from=dependencies --chown=nodejs:nodejs /app/node_modules ./node_modules
+COPY --chown=nodejs:nodejs . .
 
-# Expose backend port
-EXPOSE 5000
+# Switch to non-root user
+USER nodejs
 
-# Start backend server
-CMD ["npm", "start"]
+# Expose port
+EXPOSE 4000
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=40s --retries=3 \
+  CMD node -e "require('http').get('http://localhost:4000/api/products', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"
+
+# Start server
+CMD ["node", "server.js"]
